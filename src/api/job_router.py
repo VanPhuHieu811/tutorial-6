@@ -21,11 +21,11 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from domain.repair_job import JobStatus
+from notification.strategy import NotificationStrategy
 from repository.job_repository import JobRepository, TechnicianRepository
 from service.job_service import (
     AssignJobService,
     JobNotFoundError,
-    NotificationService,
     TechnicianUnavailableError,
 )
 
@@ -105,9 +105,11 @@ def get_technician_repository(request: Request) -> TechnicianRepository:
     return technician_repository
 
 
-def get_notification_service(request: Request) -> NotificationService:
-    notification_service: NotificationService = request.app.state.notification_service
-    return notification_service
+def get_notification_strategy(request: Request) -> NotificationStrategy:
+    notification_strategy: NotificationStrategy = (
+        request.app.state.notification_strategy
+    )
+    return notification_strategy
 
 
 def get_assign_job_service(
@@ -115,11 +117,13 @@ def get_assign_job_service(
     technician_repository: Annotated[
         TechnicianRepository, Depends(get_technician_repository)
     ],
-    notification_service: Annotated[
-        NotificationService, Depends(get_notification_service)
+    notification_strategy: Annotated[
+        NotificationStrategy, Depends(get_notification_strategy)
     ],
 ) -> AssignJobService:
-    return AssignJobService(job_repository, technician_repository, notification_service)
+    return AssignJobService(
+        job_repository, technician_repository, notification_strategy
+    )
 
 
 # --- Schemas -----------------------------------------------------------------

@@ -9,6 +9,7 @@ Phần giả lập (không phải code do AI sinh ra):
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,8 +18,9 @@ from fastapi.testclient import TestClient
 
 from api.job_router import AuthenticatedUser, UserRole, router
 from domain.repair_job import Availability, JobStatus, RepairJob, Technician
+from notification.strategy import NotificationStrategy
 from repository.job_repository import JobRepository, TechnicianRepository
-from service.job_service import AssignJobService, NotificationService
+from service.job_service import AssignJobService
 
 
 class InMemoryJobRepository(JobRepository):
@@ -43,28 +45,17 @@ class InMemoryTechnicianRepository(TechnicianRepository):
         return self.by_email.get(email)
 
 
-class RecordingNotifier(NotificationService):
-    def __init__(self, fail: bool = False) -> None:
-        self.sent: list[tuple[UUID, UUID]] = []
-        self.fail = fail
-
-    async def notify_job_assigned(self, technician: Technician, job: RepairJob) -> None:
-        if self.fail:
-            raise RuntimeError("FCM unavailable")
-        self.sent.append((technician.id, job.id))
-
-
 JOB_ID = uuid4()
 FREE = Technician(uuid4(), "an@example.com", Availability.AVAILABLE)
 BUSY = Technician(uuid4(), "binh@example.com", Availability.UNAVAILABLE)
 
 
-def build_app(notifier: RecordingNotifier) -> tuple[FastAPI, InMemoryJobRepository]:
+def build_app(notifier: NotificationStrategy) -> tuple[FastAPI, InMemoryJobRepository]:
     app = FastAPI()
     jobs = InMemoryJobRepository([RepairJob(id=JOB_ID)])
     app.state.job_repository = jobs
     app.state.technician_repository = InMemoryTechnicianRepository([FREE, BUSY])
-    app.state.notification_service = notifier
+    app.state.notification_strategy = notifier
 
     @app.middleware("http")
     async def fake_jwt(
@@ -80,13 +71,13 @@ def build_app(notifier: RecordingNotifier) -> tuple[FastAPI, InMemoryJobReposito
 
 
 @pytest.fixture
-def notifier() -> RecordingNotifier:
-    return RecordingNotifier()
+def mock_notifier() -> MagicMock:
+    return MagicMock(spec=NotificationStrategy)
 
 
 @pytest.fixture
-def setup(notifier: RecordingNotifier) -> tuple[TestClient, InMemoryJobRepository]:
-    app, jobs = build_app(notifier)
+def setup(mock_notifier: MagicMock) -> tuple[TestClient, InMemoryJobRepository]:
+    app, jobs = build_app(mock_notifier)
     return TestClient(app), jobs
 
 
@@ -102,7 +93,7 @@ def url(job_id: UUID = JOB_ID) -> str:
 
 
 def test_200_assigns_job_and_sends_notification(
-    setup: tuple[TestClient, InMemoryJobRepository], notifier: RecordingNotifier
+    setup: tuple[TestClient, InMemoryJobRepository], mock_notifier: MagicMock
 ) -> None:
     client, jobs = setup
     r = client.post(url(), json={"assignee_email": FREE.email}, headers=MANAGER)
@@ -114,7 +105,9 @@ def test_200_assigns_job_and_sends_notification(
     }
     assert jobs.jobs[JOB_ID].assignee_id == FREE.id
     assert jobs.jobs[JOB_ID].status is JobStatus.ASSIGNED
-    assert notifier.sent == [(FREE.id, JOB_ID)]
+    mock_notifier.send.assert_called_once_with(
+        FREE.email, f"You have been assigned repair job {JOB_ID}."
+    )
 
 
 # --- 400 -------------------------------------------------------------------
@@ -149,13 +142,13 @@ def test_401_no_user(setup: tuple[TestClient, InMemoryJobRepository]) -> None:
 
 
 def test_403_technician_cannot_assign(
-    setup: tuple[TestClient, InMemoryJobRepository], notifier: RecordingNotifier
+    setup: tuple[TestClient, InMemoryJobRepository], mock_notifier: MagicMock
 ) -> None:
     client, jobs = setup
     r = client.post(url(), json={"assignee_email": FREE.email}, headers=TECHNICIAN)
     assert r.status_code == 403
     assert jobs.jobs[JOB_ID].assignee_id is None
-    assert notifier.sent == []
+    mock_notifier.send.assert_not_called()
 
 
 def test_403_checked_before_body(
@@ -183,24 +176,24 @@ def test_409_technician_not_found(
 
 
 def test_409_technician_not_available(
-    setup: tuple[TestClient, InMemoryJobRepository], notifier: RecordingNotifier
+    setup: tuple[TestClient, InMemoryJobRepository], mock_notifier: MagicMock
 ) -> None:
     client, jobs = setup
     r = client.post(url(), json={"assignee_email": BUSY.email}, headers=MANAGER)
     assert r.status_code == 409
     assert jobs.jobs[JOB_ID].assignee_id is None
-    assert notifier.sent == []
+    mock_notifier.send.assert_not_called()
 
 
 # --- Thông báo không chặn response -------------------------------------------
 
 
 def test_notification_is_scheduled_not_awaited() -> None:
-    notifier = RecordingNotifier()
+    mock_notifier = MagicMock(spec=NotificationStrategy)
     service = AssignJobService(
         InMemoryJobRepository([RepairJob(id=JOB_ID)]),
         InMemoryTechnicianRepository([FREE]),
-        notifier,
+        mock_notifier,
     )
     scheduled: list[Callable[[], Awaitable[None]]] = []
 
@@ -208,18 +201,25 @@ def test_notification_is_scheduled_not_awaited() -> None:
 
     # assign() đã trả kết quả nhưng thông báo chưa được gửi: chỉ được xếp lịch.
     assert result.status is JobStatus.ASSIGNED
-    assert notifier.sent == []
+    mock_notifier.send.assert_not_called()
     assert len(scheduled) == 1
 
     asyncio.run(scheduled[0]())
-    assert notifier.sent == [(FREE.id, JOB_ID)]
+    mock_notifier.send.assert_called_once_with(
+        FREE.email, f"You have been assigned repair job {JOB_ID}."
+    )
 
 
 def test_failed_notification_does_not_fail_request() -> None:
-    app, _ = build_app(RecordingNotifier(fail=True))
+    failing_notifier = MagicMock(spec=NotificationStrategy)
+    failing_notifier.send.side_effect = RuntimeError(
+        "Notification provider unavailable"
+    )
+    app, _ = build_app(failing_notifier)
     client = TestClient(app)
     r = client.post(url(), json={"assignee_email": FREE.email}, headers=MANAGER)
     assert r.status_code == 200
+    failing_notifier.send.assert_called_once()
 
 
 # --- Chỗ đặc tả chưa quy định -------------------------------------------------

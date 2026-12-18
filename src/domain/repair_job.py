@@ -15,11 +15,17 @@ class Availability(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
+class NotificationPreference(StrEnum):
+    PUSH = "PUSH"
+    EMAIL = "EMAIL"
+
+
 @dataclass(slots=True)
 class Technician:
     id: UUID
     email: str
     availability: Availability
+    notification_preference: NotificationPreference = NotificationPreference.PUSH
 
     @property
     def is_available(self) -> bool:
