@@ -1,12 +1,12 @@
 """Service layer for assigning repair jobs to technicians."""
 
 import logging
-from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from uuid import UUID
 
 from domain.repair_job import JobStatus, RepairJob, Technician
+from notification.strategy import NotificationStrategy
 from repository.job_repository import JobRepository, TechnicianRepository
 
 logger = logging.getLogger(__name__)
@@ -28,12 +28,6 @@ class TechnicianUnavailableError(Exception):
         self.email = email
 
 
-class NotificationService(ABC):
-    @abstractmethod
-    async def notify_job_assigned(self, technician: Technician, job: RepairJob) -> None:
-        """Send a push notification telling the technician about the job."""
-
-
 @dataclass(frozen=True, slots=True)
 class AssignmentResult:
     job_id: UUID
@@ -46,11 +40,11 @@ class AssignJobService:
         self,
         job_repository: JobRepository,
         technician_repository: TechnicianRepository,
-        notification_service: NotificationService,
+        notification_strategy: NotificationStrategy,
     ) -> None:
         self._jobs = job_repository
         self._technicians = technician_repository
-        self._notifications = notification_service
+        self._notifications = notification_strategy
 
     async def assign(
         self, job_id: UUID, assignee_email: str, schedule: ScheduleTask
@@ -85,9 +79,10 @@ class AssignJobService:
         )
 
     async def _notify_safely(self, technician: Technician, job: RepairJob) -> None:
-        # The assignment is already committed; a failed push must not surface as an error.
+        # The assignment is already committed; a failed notification must not surface as an error.
         try:
-            await self._notifications.notify_job_assigned(technician, job)
+            message = f"You have been assigned repair job {job.id}."
+            self._notifications.send(technician.email, message)
         except Exception:
             logger.exception(
                 "Failed to notify technician %s about job %s", technician.id, job.id
