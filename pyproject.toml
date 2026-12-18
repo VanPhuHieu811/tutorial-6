@@ -1,0 +1,36 @@
+[project]
+name = "field-repair-tracker"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "khoispeedcuber", email = "23120136@student.hcmus.edu.vn" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.166.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[project.scripts]
+field-repair-tracker = "field_repair_tracker:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.4.1",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+omit = ["src/field_repair_tracker/*"]
